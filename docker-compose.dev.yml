@@ -1,0 +1,102 @@
+services:
+  nginx:
+    image: nginx:alpine
+    container_name: notka_nginx
+    restart: unless-stopped
+    ports:
+      - "3003:80"
+    volumes:
+      - ./nginx/nginx.dev.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - notka-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: deps               # stop at deps stage — no release build
+    container_name: notka_backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - MIX_ENV=dev
+      - PORT=4000
+      - DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      - SECRET_KEY_BASE=${SECRET_KEY_BASE}
+      - JWT_SECRET=${JWT_SECRET}
+      - PHX_HOST=localhost
+    volumes:
+      - ./backend:/app              # live code reload
+      - backend_deps:/app/deps      # deps survive container restarts
+      - backend_build:/app/_build
+    command: sh -c "mix ecto.migrate && mix phx.server"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:4000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - notka-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: build              # stop before nginx stage
+    container_name: notka_frontend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - VITE_API_URL=http://localhost:3003/api
+      - VITE_WS_URL=ws://localhost:3003/socket
+    volumes:
+      - ./frontend:/app           # live code reload
+      - frontend_modules:/app/node_modules
+    command: npm run dev -- --host 0.0.0.0
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5173 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - notka-network
+
+  db:
+    image: postgres:18-alpine
+    container_name: notka_db
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql      # ← parent dir, not /data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - notka-network
+
+networks:
+  notka-network:
+    driver: bridge
+
+volumes:
+  db_data:
+  backend_deps:
+  backend_build:
+  frontend_modules:
